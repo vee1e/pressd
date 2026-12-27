@@ -1,0 +1,24 @@
+{
+  "enabled": true,
+  "debug": false,
+  "show_menu_bar": true,
+  "pressure_raw_type": 29,
+  "force_stage": 2,
+  "swallow_force_click": true,
+  "default_action": {
+    "type": "middle_click"
+  },
+  "per_app": {
+    "com.apple.finder": {
+      "type": "key_combo",
+      "keys": "space"
+    },
+    "com.tinyspeck.slackmacgap": {
+      "type": "key_combo",
+      "keys": "cmd+k"
+    },
+    "com.apple.Preview": {
+      "type": "none"
+    }
+  }
+}
