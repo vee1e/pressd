@@ -9,26 +9,16 @@ TARGET="${HOST_ARCH}-apple-macos14.0"
 
 mkdir -p "$TEST_OUT"
 
-clang -O2 -fobjc-arc \
+clang -O2 -Wall -Wextra -Werror -fobjc-arc \
     -isysroot "$SDK_PATH" \
     -target "$TARGET" \
-    -c "$ROOT_DIR/Sources/Bridge/SafeNSEvent.m" \
-    -o "$TEST_OUT/SafeNSEvent.o"
-
-swiftc -O -swift-version 5 \
-    -sdk "$SDK_PATH" \
-    -target "$TARGET" \
-    -import-objc-header "$ROOT_DIR/Sources/Bridge/SafeNSEvent.h" \
-    "$ROOT_DIR/Sources/Logger.swift" \
-    "$ROOT_DIR/Sources/KeyComboParser.swift" \
-    "$ROOT_DIR/Sources/Config.swift" \
-    "$ROOT_DIR/Sources/ForceClickEngine.swift" \
-    "$ROOT_DIR/Tests/RunTests.swift" \
-    "$TEST_OUT/SafeNSEvent.o" \
+    "$ROOT_DIR/Tests/test_pressd.m" \
     -framework AppKit \
+    -framework ApplicationServices \
     -framework Carbon \
     -framework CoreGraphics \
     -framework Foundation \
+    -framework IOKit \
     -o "$TEST_OUT/pressd_tests"
 
 "$TEST_OUT/pressd_tests"

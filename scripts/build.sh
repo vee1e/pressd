@@ -10,7 +10,7 @@ MIN_MACOS="14.0"
 
 MODE="${1:-}"
 
-for tool in swiftc clang lipo codesign; do
+for tool in clang lipo strip codesign; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         echo "error: required build tool '$tool' not found (install Xcode Command Line Tools)" >&2
         exit 1
@@ -23,42 +23,21 @@ if [[ ! -f "$ROOT_DIR/Resources/AppIcon.icns" ]]; then
 fi
 
 SDK_PATH="$(xcrun --show-sdk-path)"
-
-SWIFT_SOURCES=(
-    "$ROOT_DIR/Sources/Logger.swift"
-    "$ROOT_DIR/Sources/KeyComboParser.swift"
-    "$ROOT_DIR/Sources/Config.swift"
-    "$ROOT_DIR/Sources/ForceClickEngine.swift"
-    "$ROOT_DIR/Sources/ActionExecutor.swift"
-    "$ROOT_DIR/Sources/EventTapManager.swift"
-    "$ROOT_DIR/Sources/StatusBarController.swift"
-    "$ROOT_DIR/Sources/main.swift"
-)
-BRIDGE_HEADER="$ROOT_DIR/Sources/Bridge/SafeNSEvent.h"
-BRIDGE_SRC="$ROOT_DIR/Sources/Bridge/SafeNSEvent.m"
-
 rm -rf "$OBJ_DIR" "$APP_BUNDLE"
 mkdir -p "$OBJ_DIR" "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 
 build_slice() {
     local arch="$1"
     local target="${arch}-apple-macos${MIN_MACOS}"
-    local objc_obj="$OBJ_DIR/SafeNSEvent_${arch}.o"
     local bin_out="$OBJ_DIR/pressd_${arch}"
 
     echo "==> Building $arch slice ($target)..."
-    clang -O2 -fobjc-arc \
+    clang -Os -flto -fvisibility=hidden -fobjc-arc \
+        -Wall -Wextra -Werror \
         -isysroot "$SDK_PATH" \
         -target "$target" \
-        -c "$BRIDGE_SRC" \
-        -o "$objc_obj"
-
-    swiftc -O -swift-version 5 \
-        -sdk "$SDK_PATH" \
-        -target "$target" \
-        -import-objc-header "$BRIDGE_HEADER" \
-        "${SWIFT_SOURCES[@]}" \
-        "$objc_obj" \
+        "$ROOT_DIR/pressd.m" \
+        -Wl,-dead_strip \
         -framework AppKit \
         -framework ApplicationServices \
         -framework Carbon \
@@ -66,6 +45,7 @@ build_slice() {
         -framework Foundation \
         -framework IOKit \
         -o "$bin_out"
+    strip -x "$bin_out"
 }
 
 build_slice "arm64"
@@ -98,7 +78,7 @@ fi
 codesign --verify --deep --strict "$APP_BUNDLE"
 
 echo "==> Build complete:"
-file "$APP_BUNDLE/Contents/MacOS/pressd"
+ls -lh "$APP_BUNDLE/Contents/MacOS/pressd"
 lipo -info "$APP_BUNDLE/Contents/MacOS/pressd"
 
 if [[ "$MODE" == "--install-app" ]]; then
