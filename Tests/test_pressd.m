@@ -197,7 +197,7 @@ static void test_state_machine(void) {
     EXPECT_EQ_INT(sm_step(&sm, 0, 0, 2000 * MS), 0, "fc mouseDown passThrough");
     EXPECT_EQ_INT(sm_step(&sm, 2, 1, 2030 * MS), 0, "fc stage 1 passThrough");
     r = sm_step(&sm, 2, 2, 2100 * MS);
-    EXPECT_EQ_INT(r, SM_FIRE | SM_SWALLOW | SM_CANCEL, "first stage 2 fires, swallows, and cancels pending mouseDown");
+    EXPECT_EQ_INT(r, SM_FIRE | SM_SWALLOW, "first stage 2 fires and swallows");
     EXPECT_EQ_INT(sm_step(&sm, 3, 0, 2120 * MS), SM_SWALLOW, "leftMouseDragged swallowed while forceActive");
     EXPECT_EQ_INT(sm.active, true, "forceActive true");
 
@@ -208,7 +208,7 @@ static void test_state_machine(void) {
     EXPECT_EQ_INT(r, SM_SWALLOW, "spurious mouseDown while forceActive swallowed");
 
     r = sm_step(&sm, 1, 0, 2320 * MS);
-    EXPECT_EQ_INT(r, SM_SWALLOW, "mouseUp within 400ms swallowed");
+    EXPECT_EQ_INT(r, 0, "mouseUp passes through so apps never get stuck in drag mode");
     EXPECT_EQ_INT(sm.active, false, "forceActive cleared on mouseUp");
 
     // Immediate next normal click passes through
@@ -217,11 +217,11 @@ static void test_state_machine(void) {
 
     // 3. Long deep press (> 400ms) does not double-fire; mouseUp after 400ms passes through
     EXPECT_EQ_INT(sm_step(&sm, 0, 0, 5000 * MS), 0, "long fc mouseDown");
-    EXPECT_EQ_INT(sm_step(&sm, 2, 2, 5050 * MS), SM_FIRE | SM_SWALLOW | SM_CANCEL, "long fc fires and cancels");
+    EXPECT_EQ_INT(sm_step(&sm, 2, 2, 5050 * MS), SM_FIRE | SM_SWALLOW, "long fc fires");
     r = sm_step(&sm, 2, 2, 5600 * MS);
     EXPECT_EQ_INT(r, SM_SWALLOW, "held stage 2 stays swallowed without re-firing");
     EXPECT_EQ_INT(sm_step(&sm, 3, 0, 5620 * MS), SM_SWALLOW, "held drag stays swallowed until release");
-    EXPECT_EQ_INT(sm_step(&sm, 1, 0, 5650 * MS), SM_SWALLOW, "matching mouseUp swallowed cleanly");
+    EXPECT_EQ_INT(sm_step(&sm, 1, 0, 5650 * MS), 0, "matching mouseUp passes through cleanly");
     EXPECT_EQ_INT(sm.active, false, "forceActive cleared on mouseUp");
     // Normal drag (without Force Click) passes through untouched
     EXPECT_EQ_INT(sm_step(&sm, 0, 0, 6000 * MS), 0, "normal drag down");
