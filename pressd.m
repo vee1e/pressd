@@ -390,25 +390,29 @@ static NSData *config_serialize(const PressdConfig *c) {
     NSMutableData *out = [d mutableCopy]; [out appendBytes:"\n" length:1]; return out;
 }
 
-// Zero-allocation Force Click state machine
-enum { SM_SWALLOW = 1, SM_FIRE = 2, SM_WARN = 4 };
+// Zero-allocation Force Click state machine (ev: 0=down, 1=up, 2=pressure, 3=drag)
+enum { SM_SWALLOW = 1, SM_FIRE = 2, SM_WARN = 4, SM_CANCEL = 8 };
 typedef struct { bool enabled, swallow, down, fired, active, everP, warned; int forceStage; uint64_t atNs, winNs; } StateMachine;
 
 static inline void sm_reset(StateMachine *s) { s->down = s->fired = s->active = false; s->atNs = 0; }
 static inline uint32_t sm_step(StateMachine *s, int ev, int stage, uint64_t now) {
     if (__builtin_expect(!s->enabled, 0)) { sm_reset(s); return 0; }
-    if (s->active && (now - s->atNs) > s->winNs) { s->active = false; s->atNs = 0; }
+    if (s->active && !s->down && (now - s->atNs) > s->winNs) { s->active = false; s->atNs = 0; }
     if (ev == 0) { if (s->active) return s->swallow ? SM_SWALLOW : 0; s->down = true; s->fired = false; return 0; }
+    if (ev == 3) { return ((s->active || s->fired) && s->swallow) ? SM_SWALLOW : 0; }
     if (ev == 1) {
-        bool was = s->active, had = s->down; sm_reset(s);
+        bool was = s->active || s->fired, had = s->down; sm_reset(s);
         uint32_t r = (was && s->swallow) ? SM_SWALLOW : 0;
         if (had && !s->everP && !s->warned) { s->warned = true; r |= SM_WARN; }
         return r;
     }
     s->everP = true;
     if (s->down && stage >= s->forceStage) {
-        if (!s->fired) { s->fired = s->active = true; s->atNs = now; return SM_FIRE | (s->swallow ? SM_SWALLOW : 0); }
-        return (s->active && s->swallow) ? SM_SWALLOW : 0;
+        if (!s->fired) {
+            s->fired = s->active = true; s->atNs = now;
+            return SM_FIRE | (s->swallow ? (SM_SWALLOW | SM_CANCEL) : 0);
+        }
+        return ((s->active || s->fired) && s->swallow) ? SM_SWALLOW : 0;
     }
     return (s->active && stage >= s->forceStage && s->swallow) ? SM_SWALLOW : 0;
 }
@@ -426,15 +430,40 @@ static dispatch_block_t g_debounce = nil;
 static dispatch_queue_t g_actQ = nil, g_watchQ = nil;
 static char g_cfgPath[PATH_MAX], g_frontLower[256] = {0};
 static uint64_t g_frontHash = 0, g_selfWriteNs = 0;
+static pid_t g_frontPid = 0;
+static CGEventRef g_lastDown = NULL;
 static NSData *g_selfWrite = nil;
 
 static void update_front(NSRunningApplication *app) {
+    g_frontPid = app ? app.processIdentifier : 0;
     const char *b = app.bundleIdentifier.UTF8String;
     if (b && *b) g_frontHash = fnv1a_lower(b, g_frontLower, sizeof(g_frontLower));
     else { g_frontLower[0] = '\0'; g_frontHash = 0; }
 }
 
 static inline void tag_ev(CGEventRef e) { CGEventSetIntegerValueField(e, kCGEventSourceUserData, kSynthTag); }
+
+static void cancel_pending_mousedown(void) {
+    if (!g_lastDown) return;
+    pid_t pid = (pid_t)CGEventGetIntegerValueField(g_lastDown, kCGEventTargetUnixProcessID);
+    if (pid <= 0) pid = g_frontPid;
+    if (pid > 0) {
+        CGEventRef up = CGEventCreateCopy(g_lastDown);
+        if (up) {
+            CGEventSetType(up, kCGEventLeftMouseUp);
+            CGEventSetLocation(up, CGPointMake(-10000.0, -10000.0));
+            CGEventSetIntegerValueField(up, kCGMouseEventClickState, 0);
+            CGEventSetTimestamp(up, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+            tag_ev(up);
+            CGEventPostToPid(pid, up);
+            CFRelease(up);
+            LOGD("cancelled pending leftMouseDown for pid=%d", pid);
+        }
+    }
+    CFRelease(g_lastDown);
+    g_lastDown = NULL;
+}
+
 
 static void post_key_pair(CGKeyCode kc, CGEventFlags downFlags, CGEventFlags upFlags, useconds_t delayUs) {
     CGEventSourceRef src = CGEventSourceCreate(kCGEventSourceStateHIDSystemState);
@@ -512,8 +541,16 @@ static CGEventRef tap_cb(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
     if (__builtin_expect(CGEventGetIntegerValueField(ev, kCGEventSourceUserData) == kSynthTag, 0)) return ev;
 
     uint32_t res = 0;
-    if (type == kCGEventLeftMouseDown || type == kCGEventLeftMouseUp) {
+    if (type == kCGEventLeftMouseDragged) {
+        res = sm_step(&g_sm, 3, 0, 0);
+    } else if (type == kCGEventLeftMouseDown || type == kCGEventLeftMouseUp) {
         res = sm_step(&g_sm, type == kCGEventLeftMouseDown ? 0 : 1, 0, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+        if (type == kCGEventLeftMouseDown && !(res & SM_SWALLOW)) {
+            if (g_lastDown) CFRelease(g_lastDown);
+            g_lastDown = CGEventCreateCopy(ev);
+        } else if (type == kCGEventLeftMouseUp && g_lastDown) {
+            CFRelease(g_lastDown); g_lastDown = NULL;
+        }
         if (__builtin_expect(res & SM_WARN, 0)) LOGW("no pressure events received (trackpad may not support Force Touch)");
     } else if ((uint32_t)type == g_tapRaw) {
         if (CGEventGetIntegerValueField(ev, kGestureHIDTypeField) != kHIDTypeForce) return ev;
@@ -523,6 +560,7 @@ static CGEventRef tap_cb(CGEventTapProxy proxy, CGEventType type, CGEventRef ev,
         if (stage < 0) return ev;
         res = sm_step(&g_sm, 2, stage, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
         LOGD("pressure stage=%d fire=%d swallow=%d", stage, !!(res & SM_FIRE), !!(res & SM_SWALLOW));
+        if (__builtin_expect(res & SM_CANCEL, 0) && g_tapMode == 1) cancel_pending_mousedown();
         if (__builtin_expect(res & SM_FIRE, 0)) {
             const char *rule = NULL;
             const Action *src = config_resolve(g_cfg, g_frontHash, g_frontLower, &rule);
@@ -543,7 +581,7 @@ static void teardown_tap(void) {
 static void install_tap(void) {
     teardown_tap();
     g_tapRaw = g_cfg->pressureRawType;
-    CGEventMask mask = (1ULL << g_tapRaw) | (1ULL << kCGEventLeftMouseDown) | (1ULL << kCGEventLeftMouseUp);
+    CGEventMask mask = (1ULL << g_tapRaw) | (1ULL << kCGEventLeftMouseDown) | (1ULL << kCGEventLeftMouseUp) | (1ULL << kCGEventLeftMouseDragged);
     g_tap = CGEventTapCreate(kCGSessionEventTap, kCGHeadInsertEventTap, kCGEventTapOptionDefault, mask, tap_cb, NULL);
     if (g_tap) {
         g_tapMode = 1;

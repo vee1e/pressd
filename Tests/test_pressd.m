@@ -197,7 +197,8 @@ static void test_state_machine(void) {
     EXPECT_EQ_INT(sm_step(&sm, 0, 0, 2000 * MS), 0, "fc mouseDown passThrough");
     EXPECT_EQ_INT(sm_step(&sm, 2, 1, 2030 * MS), 0, "fc stage 1 passThrough");
     r = sm_step(&sm, 2, 2, 2100 * MS);
-    EXPECT_EQ_INT(r, SM_FIRE | SM_SWALLOW, "first stage 2 fires and swallows");
+    EXPECT_EQ_INT(r, SM_FIRE | SM_SWALLOW | SM_CANCEL, "first stage 2 fires, swallows, and cancels pending mouseDown");
+    EXPECT_EQ_INT(sm_step(&sm, 3, 0, 2120 * MS), SM_SWALLOW, "leftMouseDragged swallowed while forceActive");
     EXPECT_EQ_INT(sm.active, true, "forceActive true");
 
     r = sm_step(&sm, 2, 2, 2150 * MS);
@@ -216,11 +217,16 @@ static void test_state_machine(void) {
 
     // 3. Long deep press (> 400ms) does not double-fire; mouseUp after 400ms passes through
     EXPECT_EQ_INT(sm_step(&sm, 0, 0, 5000 * MS), 0, "long fc mouseDown");
-    EXPECT_EQ_INT(sm_step(&sm, 2, 2, 5050 * MS), SM_FIRE | SM_SWALLOW, "long fc fires");
+    EXPECT_EQ_INT(sm_step(&sm, 2, 2, 5050 * MS), SM_FIRE | SM_SWALLOW | SM_CANCEL, "long fc fires and cancels");
     r = sm_step(&sm, 2, 2, 5600 * MS);
-    EXPECT_EQ_INT(r, 0, "held after 400ms does not re-fire or swallow");
-    EXPECT_EQ_INT(sm.active, false, "forceActive expired after 400ms");
-    EXPECT_EQ_INT(sm_step(&sm, 1, 0, 5650 * MS), 0, "late mouseUp passes through");
+    EXPECT_EQ_INT(r, SM_SWALLOW, "held stage 2 stays swallowed without re-firing");
+    EXPECT_EQ_INT(sm_step(&sm, 3, 0, 5620 * MS), SM_SWALLOW, "held drag stays swallowed until release");
+    EXPECT_EQ_INT(sm_step(&sm, 1, 0, 5650 * MS), SM_SWALLOW, "matching mouseUp swallowed cleanly");
+    EXPECT_EQ_INT(sm.active, false, "forceActive cleared on mouseUp");
+    // Normal drag (without Force Click) passes through untouched
+    EXPECT_EQ_INT(sm_step(&sm, 0, 0, 6000 * MS), 0, "normal drag down");
+    EXPECT_EQ_INT(sm_step(&sm, 3, 0, 6020 * MS), 0, "normal drag passes through");
+    EXPECT_EQ_INT(sm_step(&sm, 1, 0, 6080 * MS), 0, "normal drag up");
 
     // 4. Non-Force-Touch warning fires exactly once
     StateMachine mouseOnly = { .enabled = true, .swallow = true, .forceStage = 2, .winNs = 400000000ULL };
